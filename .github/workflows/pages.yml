@@ -22,8 +22,8 @@ jobs:
         run: |
           mkdir -p public/assets public/datos
           cp index.html sectores.html trayectorias.html formacion.html metodologia.html public/
-          cp assets/estilos.css assets/comun.js assets/biologia.css assets/biologia.js assets/tema-init.js assets/tema.js public/assets/
-          cp datos/biologia_datos.json public/datos/
+          cp assets/estilos.css assets/comun.js assets/biologia.css assets/biologia.js assets/tema-init.js assets/tema.js assets/world.js public/assets/
+          cp datos/biologia_datos.json datos/world.json public/datos/
           touch public/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

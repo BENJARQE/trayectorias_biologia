@@ -10,12 +10,38 @@ from itertools import product
 from datetime import date
 import argparse,json,re,unicodedata,hashlib,math,csv,colorsys
 from openpyxl import load_workbook
+from taxonomy import SECTORS, enrich_employer
 
 K=2
 COHORTS=['todas','2017–2019','2020–2021','2022–2023','2024–2025','2026 provisional']
 UNKNOWN='No determinado'
 PROFESSIONAL_AREAS=['Conservación y ecología','Biotecnología y laboratorio','Bioinformática y análisis de datos','Educación y divulgación científica','Otros']
 GROUPED={'employer_name':'Otros empleadores agrupados','title_normalized':'Otros cargos agrupados'}
+
+# Functional role nouns are lexical matches, never arbitrary substrings.
+# Role (e.g. laboratory technician) precedes domain (e.g. research/biology).
+FUNCTIONAL_RULES=[
+ (r'\b(?:director(?:a|es|as)?|gerente(?:s)?|manager(?:s)?|coordinador(?:a|es|as)?|coordinator(?:s)?|jefe(?:s)?|supervisor(?:a|es|as)?|leader(?:s)?|lead|lider(?:es)?|cofounder(?:s)?|cofundador(?:a|es|as)?|board member|miembro (?:de )?(?:la )?junta)\b','Coordinación y liderazgo'),
+ (r'\b(?:assistant research scientist)\b','Investigación y ciencia'),
+ (r'\b(?:assistant(?:s)?|asistente(?:s)?|auxiliar(?:es)?|ayudante(?:s)?|apoyo|shk|asistencia|educational support|learning support|teaching support)\b','Asistentes y auxiliares'),
+ (r'\b(?:customer (?:care|service|support|intake)|technical support|soporte tecnico|atencion (?:al|a) cliente(?:s)?|servicio (?:de atencion )?al cliente|representante (?:del )?servicio|sales|comercial(?:es)?|marketing|back office|document management|gestion documental|administrator(?:s)?|administrador(?:a|es|as)?|administrativ[oa]s?|operacion(?:es)?|operations|hostess|agente(?:s)?)\b','Administración, operaciones y atención'),
+ (r'\b(?:profesor(?:a|es|as)?|professor(?:s)?|docente(?:s)?|docencia|teacher(?:s)?|teaching|lecturer(?:s)?|instructor(?:a|es|as|s)?|educador(?:a|es|as)?|educacion|education|educativa(?:s)?|educativo(?:s)?|tallerista(?:s)?|pedagogic[oa]s?|mentor(?:a|es|as|s)?|maestr[oa]s?|trainer(?:s)?|formador(?:a|es|as)?|capacitador(?:a|es|as)?|capacitacion|formacion)\b','Docencia y educación'),
+ (r'\b(?:doctor(?:al|ado|ando|anda)?|phd|ph\.d|masters?|maestria|estudiante(?:s)?|student(?:s)?|intern(?:s)?|internship(?:s)?|practicante(?:s)?|practica(?:s)?|pasante(?:s)?|trainee(?:s)?|becari[oa]s?|beca(?:s)?|mentee(?:s)?)\b|\bm\.?\s*sc\.?\b','Prácticas, estudiantes y becarios'),
+ (r'\b(?:consultor(?:a|es|as)?|consultant(?:s)?|asesor(?:a|es|as)?|advisor(?:s)?)\b','Consultoría y asesoría'),
+ (r'\b(?:engineer(?:s)?|ingenier[oa]s?)\b','Ingeniería'),
+ (r'\b(?:analyst(?:s)?|analista(?:s)?|analitic[oa]s?|analytics|analitycs)\b','Análisis'),
+ (r'\b(?:tecnic[oa]s?|technician(?:s)?|laboratory|laboratorio|laboratorial|embryologist(?:s)?|embriolog[oa]s?|diagnostics?|microbiologia|evaluador(?:a|es|as)?|evaluator(?:s)?|coleccion biologica de bacterias)\b','Funciones técnicas y de laboratorio'),
+ (r'\b(?:developer(?:s)?|desarrollador(?:a|es|as)?|programador(?:a|es|as)?|programmer(?:s)?|software|backend)\b','Desarrollo y programación'),
+ (r'\b(?:research(?:er|ers)?|investigador(?:a|es|as)?|investigacion|cientific[oa]s?|scientific|scientist(?:s)?|scholar(?:s)?|fellow(?:s)?|reviewer(?:s)?)\b','Investigación y ciencia'),
+ (r'\b(?:bioinformatic(?:s|ian|ians)?|bioinformatic[oa]s?|computational biolog(?:y|ist|ists))\b','Bioinformática y biología computacional'),
+ (r'\b(?:biolog[oa]s?|biologist(?:s)?|botanic[oa]s?|zoolog[oa]s?|mastozoolog[oa]s?|forestal(?:es)?|ambiental(?:es)?|medioambiental(?:es)?|ecolog[oa]s?|biotico|epifitas?|guardian de rios|paramo|conservacion)\b','Biología y gestión ambiental'),
+ (r'\b(?:especialista(?:s)?|specialist(?:s)?)\b','Funciones técnicas y de laboratorio'),
+]
+
+def functional_group(title):
+ if not title:return 'Cargo no observado (Comfama)'
+ text=token(title)
+ return next((label for pattern,label in FUNCTIONAL_RULES if re.search(pattern,text)), 'Otros cargos')
 
 def sin_tildes(s):
  return ''.join(c for c in unicodedata.normalize('NFD',str(s)) if unicodedata.category(c)!='Mn')
@@ -132,8 +158,8 @@ class Disclosure:
 
  Reference source/PG views are explicitly released aggregate tables. Narrower
  cohort/combined-filter versions are blocked when differencing the same metric
- would isolate one contributor. A blocked partition is withheld as a whole,
- so its complement cannot reconstruct a suppressed category from the total.
+ would isolate one contributor. A single withheld category requires complementary
+ suppression. Safe categories in top-level distributions can remain visible.
  """
  def __init__(self):self.cells=[];self.index={};self.stats=Counter();self.context='';self.reference=False;self.partitions=[];self.compositions=[]
  def add(self,rows,scalar=None,minimum=K,family='total',reference=None):
@@ -158,9 +184,18 @@ class Disclosure:
        owners=dict(c['sig']+prior['sig']);people={owners[u] for u in difference if owners[u]}
        if len(people)<K:c['blocked']=True;break
     if not c['blocked']:accepted.append(c)
-  for indices in self.partitions:
-   if any(self.cells[i]['blocked'] for i in indices):
+  for indices, partial in self.partitions:
+   hidden=[i for i in indices if self.cells[i]['blocked'] and self.cells[i]['n']]
+   if not hidden:continue
+   if not partial:
     for i in indices:self.cells[i]['blocked']=True
+    continue
+   # The top-level total must never permit recovery of a single omitted cell.
+   candidates=[i for i in indices if not self.cells[i]['blocked'] and self.cells[i]['n']]
+   affected=set().union(*(self.cells[i]['people'] for i in hidden))
+   while candidates and (len(hidden)<2 or len(affected)<K):
+    extra=min(candidates,key=lambda i:self.cells[i]['n']);candidates.remove(extra)
+    self.cells[extra]['blocked']=True;hidden.append(extra);affected.update(self.cells[extra]['people'])
   for components,statistic in self.compositions:
    if any(self.cells[i]['blocked'] for i in components):
     for i in components:self.cells[i]['blocked']=True
@@ -188,13 +223,14 @@ def partition(rows,field,disclosure,family,show_unknown=True,ensure=None):
  for label,rs in sorted(groups.items()):
   i=disclosure.add(rs,family=family+':'+label);indices.append(i)
   if show_unknown or label!=UNKNOWN:result.append({'label':label,'value':{'$':i},'grouped':label==grouped_label})
- disclosure.partitions.append(indices)
+ disclosure.partitions.append((indices, family in {'economic_sector','professional_area'} or family.startswith('functional:') and family.endswith(':groups')))
  return result
 
 def main():
  ap=argparse.ArgumentParser(description=__doc__)
  for arg in ['review','employers','sizes','practice','comfama','private-output']:ap.add_argument('--'+arg,type=Path,required=True)
  ap.add_argument('--out',type=Path,default=Path(__file__).parent/'datos/biologia_datos.json')
+ ap.add_argument('--analytical-records',type=Path,help='Private reviewed analytical overlay; IDs and selection must match the closed records.')
  args=ap.parse_args();out=args.private_output
  if out.resolve().is_relative_to(Path(__file__).resolve().parent):ap.error('--private-output must be outside the public repository')
  out.mkdir(parents=True,exist_ok=True)
@@ -213,7 +249,23 @@ def main():
    area=r['sector'] if src=='LinkedIn' else r['category'];assert area==m['Área profesional (original)'],('Professional classification drift',eid)
    rows.append(dict(r,**{k:v for k,v in a.items() if k not in ['audit_original','size_audit_original']},uid=src+':'+eid,gid=r['graduate_id'],source=src,cohort=cohort(gmap[r['graduate_id']]['graduation_date']),professional_area=area or UNKNOWN,title_normalized=normalize_title(r['title']) if src=='LinkedIn' else UNKNOWN,country=r.get('country_normalized') or UNKNOWN,city=r.get('city_normalized') or UNKNOWN,postgraduate=r.get('exclude_postgraduate_scenario',False),position=r.get('position_order'),area_basis='Cargo documentado' if src=='LinkedIn' else 'Proxy de actividad del empleador; cargo no observado'))
  li=[r for r in rows if r['source']=='LinkedIn'];counts=Counter(r['gid'] for r in li);fixed={g for g,n in counts.items() if n in [5,6]}
- for r in rows:r['fixed_sample']=r['gid'] in fixed
+ for r in rows:
+  r.update(enrich_employer(r['employer_name'],r['economic_sector'],token))
+  r['economic_sector']=r['economic_sector_consolidated']
+  r['employer_name']=r['employer_display']
+  r['fixed_sample']=r['gid'] in fixed
+ if args.analytical_records:
+  overlay=read(args.analytical_records)
+  overlay=overlay['labor'] if isinstance(overlay,dict) else overlay
+  corrections={r['uid']:r for r in overlay}
+  assert set(corrections)=={r['uid'] for r in rows},'Analytical overlay changed selected IDs'
+  for r in rows:
+   correction=corrections[r['uid']]
+   assert all(correction[k]==r[k] for k in ['gid','position','postgraduate','fixed_sample','employer_key']),'Analytical overlay changed selection or mappings'
+   r['professional_area']=correction['professional_area'];r['sector']=r['professional_area']
+   r['grupo_funcional_cargo']=correction.get('grupo_funcional_cargo') or functional_group(r.get('title'))
+ else:
+  for r in rows:r['grupo_funcional_cargo']=functional_group(r.get('title'))
  assert len(jobs)==323 and len(episodes)==57 and len(rows)==380
  # Private record outputs retain full evidence and uncertainty; never served.
  write(out/'employer_registry.json',list(registry.values()));write(out/'records_enriched.json',rows)
@@ -238,21 +290,48 @@ def main():
  disclosure=Disclosure();views={};exact={};private_long=[]
  def cell(rs,family='total',reference=None):return {'$':disclosure.add(rs,family=family,reference=reference)}
  def scalar(rs,v,family):return {'$':disclosure.add(rs,v,family=family)} if rs else None
- def distribution(rs,field,unknown=True,family=None):return partition(rs,field,disclosure,family or field,unknown,PROFESSIONAL_AREAS if field=='professional_area' else None)
+ def distribution(rs,field,unknown=True,family=None):
+  categories={'professional_area':PROFESSIONAL_AREAS,'economic_sector':SECTORS}
+  return partition(rs,field,disclosure,family or field,unknown,categories.get(field))
  def subset(co,comf,pg,other):return [r for r in rows if (co=='todas' or r['cohort']==co) and (comf or r['source']=='LinkedIn') and not(pg and r['postgraduate']) and not(other and r['professional_area']=='Otros')]
  for co,comf,pg,other,nd in product(COHORTS,[0,1],[0,1],[0,1],[0,1]):
   key='|'.join(map(str,[co,comf,pg,other,nd]));rs=subset(co,comf,pg,other);linkedin=[r for r in rs if r['source']=='LinkedIn']
   disclosure.context=key;disclosure.reference=co=='todas' and not other
-  v={'total':cell(rs),'linkedin':cell(linkedin,'linkedin_total'),'comfama':cell([r for r in rs if r['source']=='Comfama'],'comfama_total'),'economic_sector':distribution(rs,'economic_sector',nd),'professional_area':distribution(rs,'professional_area',nd),'employers':distribution(rs,'employer_name',nd),'titles':distribution(linkedin,'title_normalized',nd),'countries':distribution(rs,'country',nd),'cities':distribution(rs,'city',nd),'details':{},'longitudinal':{}}
-  for dim in ['economic_sector','professional_area']:
-   v['details'][dim]={}
-   for item in v[dim]:
-    if item.get('grouped'):continue
-    group=[r for r in rs if (UNKNOWN if is_unknown(r[dim]) else r[dim])==item['label']];title_rows=[r for r in group if r['source']=='LinkedIn'];v['details'][dim][item['label']]={'employers':distribution(group,'employer_name',nd,f'{dim}:{item["label"]}:employers'),'titles':distribution(title_rows,'title_normalized',nd,f'{dim}:{item["label"]}:titles'),'linkedin_total':cell(title_rows,f'{dim}:{item["label"]}:titles_total')}
+  def overview(observations):
+   linkedin_rows=[r for r in observations if r['source']=='LinkedIn']
+   summary={'total':cell(observations),'linkedin':cell(linkedin_rows,'linkedin_total'),'economic_sector':distribution(observations,'economic_sector',nd),'professional_area':distribution(observations,'professional_area',nd),'economic_subcategories':distribution(observations,'economic_sector_original',nd),'employers':distribution(observations,'employer_name',nd),'titles':distribution(linkedin_rows,'title_normalized',nd),'details':{}}
+   summary['functional_roles']=[]
+   for area in PROFESSIONAL_AREAS:
+    if other and area=='Otros':continue
+    area_rows=[r for r in linkedin_rows if r['professional_area']==area]
+    family='functional:'+area
+    grouped=distribution(area_rows,'grupo_funcional_cargo',True,family+':groups')
+    details={}
+    for item in grouped:
+     if item.get('grouped'):continue
+     members=[r for r in area_rows if r['grupo_funcional_cargo']==item['label']]
+     details[item['label']]={'titles':distribution(members,'title_normalized',True,family+':'+item['label']+':titles'),'employers':distribution(members,'employer_name',True,family+':'+item['label']+':employers')}
+    summary['functional_roles'].append(dict(area=area,total=cell(area_rows,family+':total'),groups=grouped,details=details))
+   for dim in ['economic_sector','professional_area']:
+    summary['details'][dim]={}
+    for item in summary[dim]:
+     if item.get('grouped'):continue
+     group=[r for r in observations if (UNKNOWN if is_unknown(r[dim]) else r[dim])==item['label']]
+     title_rows=[r for r in group if r['source']=='LinkedIn']
+     summary['details'][dim][item['label']]={'employers':distribution(group,'employer_name',nd,f'{dim}:{item["label"]}:employers'),'titles':distribution(title_rows,'title_normalized',nd,f'{dim}:{item["label"]}:titles'),'linkedin_total':cell(title_rows,f'{dim}:{item["label"]}:titles_total')}
+   return summary
+  v={**overview(rs),'countries':distribution(rs,'country',nd),'cities':distribution(rs,'city',nd),'longitudinal':{},'first_last_samples':{}}
+  disclosure.context=key+'|fixed';disclosure.reference=False
+  v['fixed_overview']=overview([r for r in rs if r['gid'] in fixed])
   # First and latest refer to immutable original selected positions.
-  for which,positions in [('first',{g:1 for g in counts}),('last',dict(counts))]:
-   selected=[r for r in linkedin if r['position']==positions[r['gid']]]
-   v[which]={'total':cell(selected,which+'_total'),'sectors':distribution(selected,'economic_sector',nd,which+'_economic_sector'),'areas':distribution(selected,'professional_area',nd,which+'_professional_area')}
+  for sample in ['all','two','fixed']:
+   disclosure.context=key+'|'+sample;disclosure.reference=sample=='all' and co=='todas' and not other and not pg
+   panels={}
+   for which,positions in [('first',{g:1 for g in counts}),('last',dict(counts))]:
+    selected=[r for r in linkedin if r['position']==positions[r['gid']] and (sample=='all' or sample=='two' and counts[r['gid']]>=2 or sample=='fixed' and r['gid'] in fixed)]
+    panels[which]={'total':cell(selected,which+'_total'),'sectors':distribution(selected,'economic_sector',nd,which+'_economic_sector'),'areas':distribution(selected,'professional_area',nd,which+'_professional_area')}
+   v['first_last_samples'][sample]=panels
+  disclosure.context=key;disclosure.reference=co=='todas' and not other
   # Counts of original experiences are computed before employment filters.
   originals=[r for r in li if co=='todas' or r['cohort']==co]
   represented={r['gid'] for r in originals}
@@ -291,9 +370,9 @@ def main():
  for co,pg in product(COHORTS,[0,1]):
   disclosure.context=f'formation|{co}|{pg}';disclosure.reference=co=='todas'
   chosen=[r for r in pt if r['Included in aggregates'] and (co=='todas' or r['Cohort']==co)]
-  pr=[dict(uid=r['Practice record id'],gid=r['Graduate id'] or None,entity=r['Entity canonical'],country=r['Country reviewed'] or r['Country group'] or UNKNOWN,city=r['City reviewed'] or r['City (original)'] or UNKNOWN,scope=r['Geographic scope']) for r in chosen]
+  pr=[dict(uid=r['Practice record id'],gid=r['Graduate id'] or None,entity='Parque de la Conservación' if r['Entity group id']=='NIT:890904141-1' else r['Entity canonical'],country=r['Country reviewed'] or r['Country group'] or UNKNOWN,city=r['City reviewed'] or r['City (original)'] or UNKNOWN,scope=r['Geographic scope']) for r in chosen]
   cv=[]
-  for scope in ['All entities','EAFIT','Other entities']:
+  for scope in ['EAFIT','Other entities','All entities']:
    group=[r for r in chosen if scope=='All entities' or (('eafit' in token(r['Entity canonical']))==(scope=='EAFIT'))]
    # Documentary coverage denominators belong to the closed original Final;
    # the PG sensitivity removes employment links, not the baseline population.
@@ -306,7 +385,7 @@ def main():
   # early-cohort form did not establish offer-item comparability.
   for rr in mr:
    if cohort(gmap[rr['gid']]['graduation_date'])==COHORTS[1]:rr['offer']='Missing';rr['accepted']='Missing';rr['working']='Missing'
-  formation[f'{co}|{pg}']={'total':cell(pr,'practice_total'),'entities':partition(pr,'entity',disclosure,'practice:entity'),'countries':partition(pr,'country',disclosure,'practice:country'),'cities':partition(pr,'city',disclosure,'practice:city'),'geography':partition(pr,'scope',disclosure,'practice:scope'),'continuity':cv,'m0':{'respondents':cell(mr,'m0:total'),**{field:partition(mr,field,disclosure,'m0:'+field) for field in ['paid','offer','accepted','working','timing']}}}
+  formation[f'{co}|{pg}']={'total':cell(pr,'practice_total'),'entities':partition(pr,'entity',disclosure,'practice:entity'),'countries':partition(pr,'country',disclosure,'practice:country'),'cities':partition(pr,'city',disclosure,'practice:city'),'geography':partition(pr,'scope',disclosure,'practice:scope'),'continuity':cv,'m0':{'respondents':cell(mr,'m0:total'),**{field:partition(mr,field,disclosure,'m0:'+field) for field in ['paid','offer','accepted','working']}}}
  # Coverage does not change when a recorded episode is excluded by a chart filter.
  coverage={};approved={r['graduate_id']:r['candidate_id'] for r in candidates if r['identity_status']=='approved'};selected_gids=set(counts)
  experience_by_candidate=defaultdict(list)
@@ -332,8 +411,9 @@ def main():
   return x
  public=resolve({'metadata':{'population':193,'approved_identities':157,'linkedin_graduates':114,'combined_graduates':144,'linkedin_experiences':323,'comfama_observations':57,'combined_observations':380,'postgraduate_marks':19,'practices':211,'privacy_k':K,'count_rounding':None,'size_minimum':K,'counts_approximate':False,'source_commit':'a0c276356c3852c2f6cf971ed4f52fa2d6aa69f7'},'professional_categories':PROFESSIONAL_AREAS,'cohorts':COHORTS,'views':views,'formation':formation,'coverage':coverage})
  for v in public['views'].values():
-  for dim in ['economic_sector','professional_area']:
-   safe={i['label'] for i in v[dim] if i['value'] is not None};v['details'][dim]={k:val for k,val in v['details'][dim].items() if k in safe}
+  for summary in [v,v['fixed_overview']]:
+   for dim in ['economic_sector','professional_area']:
+    safe={i['label'] for i in summary[dim] if i['value'] is not None};summary['details'][dim]={k:val for k,val in summary['details'][dim].items() if k in safe}
   for sequence in v['longitudinal'].values():
    for r in sequence:
     if r['mean_status']=='available' and r['mean'] is None:r['mean_status']='suppressed'
