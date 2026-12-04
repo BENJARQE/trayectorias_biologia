@@ -1,175 +1,348 @@
-// Biología adaptation of Music's shared SVG charts, chips and interactive rankings.
+/* Public build of the reviewed 8771 dashboard. Protected aggregates only. */
 (async function(){
-'use strict';
-const $=id=>document.getElementById(id),page=document.body.dataset.page;
-const config={sectores:[['economic','Sector económico'],['area','Área profesional'],['titles','Grupos funcionales de cargos']],trayectorias:[['sector','Evolución del sector'],['area','Evolución del área'],['size','Tamaño del empleador'],['firstlast','Primera y última'],['duration','Duración'],['counts','Número de experiencias'],['geo','Geografía'],['coverage','Cobertura documental']],formacion:[['entities','Entidades de prácticas'],['practicegeo','Geografía de prácticas'],['continuity','Continuidad laboral'],['m0','Momento Cero'],['sensitivity','Sensibilidad a posgrados']]};
-const state={co:'todas',unit:'exp',com:0,pg:0,other:0,nd:1,low:0,fixed:0,sample:'all',dimension:'economic_sector',tab:config[page][0][0],selected:null,order:'desc'};
-let D;
-try{const response=await fetch('datos/biologia_datos.json');if(!response.ok)throw Error('HTTP '+response.status);D=await response.json();}catch(e){$('content').textContent='No fue posible cargar los agregados. Abre la web mediante el servidor de vista previa.';$('summary').textContent='Datos no disponibles';console.error(e);return;}
-const esc=TM.esc,fmt=value=>value==null?'Reservado':Number(value).toLocaleString('es-CO',{maximumFractionDigits:2});
-const n=(c,u=state.unit)=>c?c[u]:null;
-const pct=(a,b)=>a==null||b==null||!b?'—':TM.pct(a,b);
-const labels={'All entities':'Total','Other entities':'Otras entidades','EAFIT':'EAFIT','Yes':'Sí','No':'No','Missing':'Sin respuesta comparable','Not applicable':'No aplica','Other response':'Otra respuesta','National':'Colombia','International':'Internacional','Unknown':'No determinado','Before graduation':'Antes del grado','After graduation':'Después del grado','Same day':'El día del grado','Both sources':'LinkedIn y Comfama','LinkedIn only':'Solo LinkedIn','Comfama only':'Solo Comfama','Neither source':'Sin evidencia en estas fuentes'};
-const label=s=>labels[s]||s;
-function color(s){const pair=D.colors[s]||D.colors['Otros grupos agrupados'];return pair[TM.esOscuro()?1:0];}
-function compatible(){
-const t=state.tab;
-if(page==='sectores')return {unit:1,com:t!=='titles',pg:1,other:1,nd:1,fixed:1};
-if(page==='trayectorias'){
- if(['counts','coverage'].includes(t))return {};
- return {unit:['geo','firstlast','duration'].includes(t),com:t==='geo',pg:1,other:1,nd:t!=='size',low:t==='size',fixed:['sector','area','size'].includes(t),sample:t==='firstlast'};
-}
-if(t==='continuity')return {pg:1};
-if(t==='sensitivity')return {com:1,other:1,nd:1,unit:1,fixed:1,dimension:1};
-return {};
-}
-function effective(){const c=compatible();return {co:state.co,com:c.com?state.com:0,pg:c.pg?state.pg:0,other:c.other?state.other:0,nd:c.nd?state.nd:1};}
-function view(overrides={}){const e={...effective(),...overrides};return D.views[[e.co,e.com,e.pg,e.other,e.nd].join('|')];}
-function element(tag,cls,text,parent){return TM.el(tag,{className:cls||'',...(text==null?{}:{textContent:text})},parent);}
-function card(parent,title,subtitle){const el=element('section','tarjeta-g',null,parent);element('h2','',title,el);if(subtitle)element('p','sub',subtitle,el);return el;}
-function note(parent,text){return element('p','nota',text,parent);}
-function empty(parent,privacy=true){element('div','vacio',privacy?'Información reservada para esta combinación de filtros. Selecciona una vista de referencia o una cohorte más amplia.':'Sin observaciones compatibles con esta selección.',parent);}
-function table(parent,heads,rows){const wrap=element('div','table-wrap',null,parent),t=element('table','',null,wrap);const hr=element('tr','',null,element('thead','',null,t));heads.forEach(h=>element('th','',h,hr));const body=element('tbody','',null,t);rows.forEach(r=>{const tr=element('tr',r[0]==='Total'?'total-row':'',null,body);r.forEach((v,i)=>element('td',i?'num':'',v,tr));});return t;}
-function bars(parent,items,u=state.unit,denominator=null){
- const rows=items.filter(i=>i.value&&i.value[u]>0).map(i=>({nombre:label(i.label),id:i.label,valor:i.value[u],color:color(i.label),tip:`<strong>${esc(label(i.label))}</strong><br>${fmt(i.value.exp)} observaciones · ${fmt(i.value.grad)} graduados${u==='grad'&&denominator!=null?'<br>'+pct(i.value.grad,denominator)+' de '+fmt(denominator)+' personas distintas':''}`}));
- if(!rows.length)return empty(parent,items.some(i=>i.value===null));
- rows.sort((a,b)=>state.order==='alfa'?a.nombre.localeCompare(b.nombre,'es'):state.order==='asc'?a.valor-b.valor:b.valor-a.valor);
- TM.barras(parent,rows,'var(--acento)');
- parent.querySelectorAll('.fila-barra').forEach((row,index)=>{row.dataset.category=rows[index].id;if(u==='grad'&&denominator!=null)row.querySelector('.num').textContent=fmt(rows[index].valor)+'\n'+pct(rows[index].valor,denominator);});
-}
-function searchableBars(parent,items,unit,denominator,name){
- const controls=element('div','actions',null,parent),search=element('input','',null,controls),order=element('select','',null,controls);
- search.type='search';search.placeholder=name;search.setAttribute('aria-label',name);order.setAttribute('aria-label','Orden del ranking');
- for(const [id,title] of [['desc','Mayor a menor'],['asc','Menor a mayor'],['alfa','Alfabético']]){const o=element('option','',title,order);o.value=id;}
- order.value=state.order;const list=element('div','lista-scroll',null,parent);
- function paint(){list.replaceChildren();const needle=search.value.toLocaleLowerCase('es');bars(list,items.filter(item=>label(item.label).toLocaleLowerCase('es').includes(needle)),unit,denominator);}
- search.addEventListener('input',paint);order.addEventListener('change',()=>{state.order=order.value;paint();});paint();
-}
-function mapPanel(root,items,unit,denominator){
- const panel=card(root,'Mapa mundial'),selected=element('p','nota',null,panel);selected.setAttribute('aria-live','polite');
- TM.worldMap(panel,items,unit,item=>{const count=n(item.value,unit);selected.textContent=`${item.label}: ${fmt(count)}${denominator&&unit==='grad'?' · '+pct(count,denominator):''}`;});
-}
-function metrics(parent,items){const wrap=element('div','metricas',null,parent);items.forEach(([title,value])=>{const m=element('div','metrica',null,wrap);element('strong','',value,m);element('span','',title,m);});}
-function controls(){
-const c=compatible(),cont=$('controls');cont.replaceChildren();const cg=element('div','grupo-ctrl',null,cont);element('span','rotulo','Cohorte',cg);TM.chips(cg,D.cohorts.map(co=>({id:co,label:co==='todas'?'Todas':co==='2026 provisional'?'2026 provisional':co})),state.co,id=>{state.co=id;state.selected=null;render();});
-const ug=element('div','grupo-ctrl',null,cont);element('span','rotulo','Unidad',ug);TM.chips(ug,[{id:'exp',label:'Experiencias'},{id:'grad',label:'Graduados únicos'}],state.unit,id=>{state.unit=id;render();});ug.hidden=!c.unit;
-const sw=$('switches');sw.replaceChildren();[['com','Incluir información de Comfama'],['pg','Excluir experiencias marcadas de posgrado'],['other','Excluir área profesional Otros'],['nd','Mostrar indeterminados'],['low','Excluir tamaños de baja confianza'],['fixed','Muestra fija: cinco o seis experiencias originales']].forEach(([key,title])=>{if(!c[key])return;const l=element('label','check',null,sw),input=element('input','',null,l);input.type='checkbox';input.id='filter-'+key;input.checked=!!state[key];input.disabled=!c[key];input.addEventListener('change',()=>{state[key]=+input.checked;state.selected=null;render();});element('span','',title,l);});
-function selectControl(title,options,current,change){const l=element('label','check',title,cont),s=element('select','',null,l);for(const [value,label] of options){const o=element('option','',label,s);o.value=value;}s.value=current;s.addEventListener('change',()=>{change(s.value);render();});}
-if(c.sample)selectControl('Muestra',[['all','Todos los graduados'],['two','Dos o más experiencias'],['fixed','Cinco o seis experiencias']],state.sample,v=>{state.sample=v;});
-if(c.dimension)selectControl('Distribución',[['economic_sector','Sector económico'],['professional_area','Área profesional']],state.dimension,v=>{state.dimension=v;});
-const tabs=$('tabs');tabs.replaceChildren();config[page].forEach(([id,title])=>{const b=element('button','tab'+(state.tab===id?' activo':''),title,tabs);b.type='button';b.id='tab-'+id;b.role='tab';b.setAttribute('aria-selected',String(state.tab===id));b.setAttribute('aria-controls','content');b.addEventListener('click',()=>{state.tab=id;state.selected=null;state.unit='exp';render();});});
-const v=view();$('summary').textContent=`Base cerrada: 323 experiencias LinkedIn de 114 graduados; con la información adicional de Comfama, 380 observaciones de 144 graduados. Vista compatible: ${fmt(n(v.total,'exp'))} observaciones y ${fmt(n(v.total,'grad'))} personas.`;
-$('compatibility').textContent=page==='formacion'?(state.tab==='continuity'?'Continuidad: cohorte y exclusión de experiencias de posgrado. No se alteran las prácticas ni se excluyen graduados completos.':state.tab==='sensitivity'?'Compara las experiencias marcadas, manteniendo las demás selecciones compatibles. No es una comparación causal.':'Esta vista utiliza únicamente la cohorte. Los filtros laborales permanecen desactivados.'):(['sector','area','size'].includes(state.tab)&&page==='trayectorias'?'Las posiciones y la muestra fija se definen antes de filtrar. Comfama y la unidad de recuento no modifican la secuencia. El filtro de confianza afecta únicamente tamaños.':state.tab==='counts'?'Distribución de graduados por número original de experiencias seleccionadas; solo se aplica cohorte.':state.tab==='coverage'?'Cobertura documental original por cohorte; los filtros de experiencias no representan cambios en cobertura.':'Solo actúan los filtros habilitados. Comfama aporta observaciones administrativas: no se inventan cargos ni lugares de trabajo.');
-}
-function distributionPanel(parent,title,items,total,u=state.unit,click){
- const denominator=n(total,u),p=card(parent,title,u==='grad'?'Porcentaje sobre personas distintas representadas. Las categorías pueden solaparse.':'Distribución de observaciones, incluyendo los grupos agregados.');
- if(u==='grad'){metrics(p,[['personas distintas representadas',fmt(denominator)]]);bars(p,items,'grad',denominator);if(click)p.querySelectorAll('.fila-barra').forEach(row=>{row.classList.add('btn');row.role='button';row.tabIndex=0;row.addEventListener('click',()=>click(row.dataset.category));row.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();click(row.dataset.category);}});});note(p,'Una persona puede figurar en varias categorías. Sus porcentajes no se suman para obtener personas únicas.');return p;}
- const shown=items.filter(i=>i.value&&i.value.exp>0),sum=shown.reduce((s,i)=>s+i.value.exp,0);
- if(!shown.length){empty(p,items.some(i=>i.value===null));return p;}
- const box=element('div','donut-caja',null,p);
- TM.donut(box,shown.map(i=>({id:i.label,valor:i.value.exp,etiqueta:label(i.label),color:color(i.label)})),{tam:300,interior:.58,seleccionado:state.selected,centro:[fmt(sum),'observaciones'],aria:title,alClic:click,tip:(it,t)=>`<strong>${esc(label(it.etiqueta))}</strong><br>${fmt(it.valor)} · ${pct(it.valor,t)} de las observaciones mostradas`});
- const legend=element('ul','leyenda',null,box);
- shown.forEach(i=>{const li=element('li','',null,legend),b=element('button',state.selected===i.label?'sel':'',null,li);b.type='button';b.dataset.category=i.label;b.innerHTML=`<span class="punto" style="background:${color(i.label)}"></span><span>${esc(label(i.label))}</span><span class="val">${fmt(i.value.exp)} · ${pct(i.value.exp,sum)}</span>`;if(click)b.addEventListener('click',()=>click(i.label));});
- note(p,`Denominador compatible: ${fmt(denominator)} observaciones.${denominator!=null&&sum!==denominator?' El gráfico muestra '+fmt(sum)+'. Los porcentajes corresponden a las observaciones visibles.':''} ${items.some(item=>item.value===null)?'Algunas categorías se reservan por privacidad. ':''}Los grupos agregados conservan las observaciones de categorías pequeñas.`);
- return p;
-}
-function functionalCards(root,v){
- const grid=element('div','functional-grid',null,root);
- for(const area of v.functional_roles||[]){
-  const p=card(grid,area.area,'Grupos por función expresada en el cargo. Las áreas profesionales y el sector económico son independientes.');p.dataset.area=area.area;
-  metrics(p,[['cargos observados',fmt(n(area.total,'exp'))],['graduados distintos',fmt(n(area.total,'grad'))]]);
-  const shown=area.groups.filter(i=>i.value&&i.value[state.unit]>0);
-  if(!shown.length){empty(p,area.groups.some(i=>i.value===null));continue;}
-  function choose(group){state.functionalSelection={area:area.area,group};render();}
-  if(state.unit==='exp'){
-   const slices=shown.map(i=>({id:i.label,valor:i.value.exp,etiqueta:i.label,color:color(i.label)})),visible=shown.reduce((sum,i)=>sum+i.value.exp,0),denominator=n(area.total,'exp');
-   if(denominator!=null&&denominator>visible)slices.push({id:'Información reservada',valor:denominator-visible,etiqueta:'Información reservada',color:TM.esOscuro()?'#98A6BB':'#657081'});
-   TM.donut(p,slices,{tam:280,interior:0,aria:area.area,alClic:choose,tip:(i,t)=>`${esc(i.etiqueta)}: ${fmt(i.valor)} · ${pct(i.valor,t)}`});
-   if(area.groups.some(i=>i.value===null))note(p,'Las funciones reservadas se conservan juntas en el segmento gris. El total del área mantiene su denominador.');
-  }else note(p,'Porcentajes sobre graduados distintos representados en el área. Las funciones pueden solaparse por persona.');
-  const list=element('div','',null,p);
-  searchableBars(list,area.groups,state.unit,n(area.total,state.unit),'Buscar grupo funcional');
-  const accessible=()=>list.querySelectorAll('.fila-barra').forEach(row=>{row.tabIndex=0;row.role='button';});accessible();list.addEventListener('input',accessible);
-  list.addEventListener('click',e=>{const row=e.target.closest('.fila-barra');if(row)choose(row.dataset.category);});
-  list.addEventListener('keydown',e=>{const row=e.target.closest('.fila-barra');if(row&&(e.key==='Enter'||e.key===' ')){e.preventDefault();choose(row.dataset.category);}});
- }
- const selected=state.functionalSelection;
- if(selected){
-  const area=(v.functional_roles||[]).find(a=>a.area===selected.area);
-  const detail=area?.details[selected.group];
-  if(area){const p=card(root,selected.area+' · '+selected.group,'Cargos específicos normalizados y empleadores institucionales publicables.');
-   if(detail){const split=element('div','rejilla-2',null,p),a=card(split,'Cargos específicos'),b=card(split,'Empleadores');searchableBars(a,detail.titles,state.unit,null,'Buscar cargo');searchableBars(b,detail.employers,state.unit,null,'Buscar empleador');}
-   else note(p,'Este grupo conserva las observaciones de casos pequeños; su desglose se reserva.');
+  const content=document.querySelector('#content');
+  const page=document.body.dataset.page;
+  const response=await fetch('datos/biologia_datos.json');
+  if(!response.ok)throw Error('Agregados no disponibles');
+  const data=await response.json();
+  const colors=data.colors;
+  const config={sectores:[['economic','Sector del empleador'],['area','Campo funcional'],['titles','Grupos funcionales de cargos']],trayectorias:[['area','Evolución del campo funcional'],['sector','Evolución del sector del empleador'],['firstlast','Primera y última experiencia'],['duration','Duración'],['size','Tamaño del empleador'],['geo','Geografía'],['coverage','Cobertura documental']],formacion:[['graduates','Graduados por semestre y sexo'],['entities','Entidades de prácticas'],['practicegeo','Geografía de prácticas'],['continuity','Continuidad laboral'],['m0','Momento Cero'],['sensitivity','Sensibilidad a posgrados'],['salary','Salarios Comfama']]};
+  const labels={'Both sources':'LinkedIn y Comfama','LinkedIn only':'Solo LinkedIn','Comfama only':'Solo Comfama','Neither source':'Sin evidencia en estas fuentes',Yes:'Sí',No:'No',Missing:'Sin respuesta','Not applicable':'No aplica','Other response':'Otra respuesta'};
+  Object.assign(labels,{National:'Nacional',International:'Internacional',Unknown:'No determinado'});
+  const unknown='No determinado';
+  const state={tab:config[page][0][0],co:'Todas',unit:'exp',com:false,pg:false,other:false,nd:true,low:false,sample:'all',geography:'Todas',dimension:'economic_sector_consolidated'};
+  const functionalPalette={
+    'Prácticas, estudiantes y becarios':['#277DA8','#62B8E2'],
+    'Docencia y educación':['#7654A3','#B497D9'],
+    'Coordinación y liderazgo':['#C06428','#F0A16B'],
+    'Asistentes y auxiliares':['#23865B','#61CA99'],
+    'Consultoría y asesoría':['#B34272','#EF8BB5'],
+    'Ingeniería':['#85711D','#D8C355'],
+    'Análisis':['#2754BA','#88A8F4'],
+    'Desarrollo y programación':['#9B482E','#E59A7F'],
+    'Investigación y ciencia':['#9A35AA','#DE8AE9'],
+    'Bioinformática y biología computacional':['#177B85','#67CED5'],
+    'Biología y gestión ambiental':['#607D27','#ACC96A'],
+    'Funciones técnicas y de laboratorio':['#B53B34','#ED918B'],
+    'Administración, operaciones y atención':['#625B4F','#BDB4A6'],
+    'Otros cargos':['#49546B','#A0ADC9'],
+    'Hombres':['#2E66AD','#81B5F3'],'Mujeres':['#963B7B','#D991C5'],
+    '1':['#153E75','#7C9DC9'],'2':['#0074B8','#56B3E9'],'3':['#29A5B8','#7ED9E7'],
+    '4':['#7654A3','#B99CDF'],'5':['#B7791B','#E6BC74'],'6':['#B74457','#EF91A2'],
+  };
+  Object.assign(colors,functionalPalette);
+  function color(label){return colors[label]?.[TM.esOscuro()?1:0] ?? 'var(--acento)';}
+  const fmt=n=>Number(n).toLocaleString('es-CO',{maximumFractionDigits:2});
+  const pct=(a,b)=>b?TM.pct(a,b):'—';
+  const display=x=>labels[x]??x;
+  const clean=x=>String(x??'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();
+  const $=id=>document.getElementById(id);
+  function el(tag,text,parent,className=''){
+    return TM.el(tag,{className,textContent:text??''},parent);
   }
- }
- note(root,'Las categorías, cargos y empleadores requieren al menos dos graduados distintos. Los casos restantes se conservan agrupados. La consulta individual permanece en el entorno interno.');
-}
-function sectorPage(root){
- const base=view(),v=state.fixed?base.fixed_overview:base,dim=state.tab==='area'?'professional_area':'economic_sector';
- if(state.tab==='titles')return functionalCards(root,v);
- const grid=element('div','rejilla-2',null,root);
- distributionPanel(grid,dim==='professional_area'?'Área de desempeño profesional':'Sector económico del empleador',v[dim],v.total,state.unit,id=>{state.selected=state.selected===id?null:id;render();});
- const panel=card(grid,state.selected?'Empleadores · '+state.selected:'Ranking de empleadores','Empleadores institucionales con al menos dos graduados distintos; sin límite en el número de filas.');
- const actions=element('div','actions',null,panel);
- if(state.selected){const b=element('button','chip','Ver todos',actions);b.addEventListener('click',()=>{state.selected=null;render();});}
- const detail=state.selected?v.details[dim][state.selected]:null,selectedItem=state.selected?v[dim].find(i=>i.label===state.selected):null;
- searchableBars(panel,state.selected?(detail?.employers||[]):v.employers,state.unit,n(selectedItem?.value||v.total,'grad'),'Buscar empleador');
- note(panel,'Los casos pequeños, independientes y empleadores que sean personas naturales se conservan agrupados, sin publicar sus nombres.');
- if(detail){const p=card(root,'Cargos específicos de la categoría','Cargos documentados de LinkedIn, normalizados para su presentación.');bars(p,detail.titles,state.unit,n(detail.linkedin_total,'grad'));}
- if(dim==='economic_sector')searchableBars(card(root,'Subcategorías económicas originales'),v.economic_subcategories,state.unit,n(v.total,'grad'),'Buscar subcategoría');
- if(effective().com)note(root,'En Comfama se conserva la clasificación profesional basada en actividad del empleador. Es un proxy, no una función individual observada.');
-}
-function sequence(){return view().longitudinal[[state.fixed,state.low].join('|')];}
-function longitudinal(root,field){
- const seq=sequence(),p=card(root,field==='sectors'?'Sector económico por posición seleccionada':'Área profesional por posición seleccionada',state.fixed?'Muestra fija definida antes de filtrar: cinco o seis experiencias originales. La sexta posición solo incluye a quienes tienen una sexta experiencia.':'Todos los graduados disponibles en cada posición original; la composición puede cambiar entre posiciones.');
- const categories=new Set();
- seq.forEach(row=>{const box=element('div','long-row',null,p),h=element('div','long-title',null,box);element('strong','',`Posición ${row.position}`,h);element('span','',`Total: ${fmt(n(row.retained,'grad'))}`,h);const stack=element('div','stack',null,box),items=row[field].filter(i=>i.value&&i.value.exp>0),sum=items.reduce((s,i)=>s+i.value.exp,0);if(!sum)note(box,row[field].some(i=>i.value===null)?'Distribución reservada por privacidad.':'Sin observaciones compatibles.');items.forEach(i=>{categories.add(i.label);const el=element('span','',null,stack);el.dataset.category=i.label;el.style.width=100*i.value.exp/sum+'%';el.style.background=color(i.label);el.textContent=i.value.exp/sum>=.065?String(i.value.exp):'';el.tabIndex=0;el.title=`${label(i.label)}: ${fmt(i.value.exp)} observaciones; ${pct(i.value.exp,sum)} de la posición mostrada`;el.setAttribute('aria-label',el.title);});});
- const legend=element('div','stack-legend',null,p);categories.forEach(s=>{const l=element('span','',null,legend);l.dataset.category=s;l.innerHTML=`<i class="punto" style="background:${color(s)}"></i>${esc(label(s))}`;});
- seq.forEach(row=>{const outside=element('p','nota',null,p);outside.textContent=`Posición ${row.position}: `+row[field].filter(item=>item.value?.exp).map(item=>`${label(item.label)} ${item.value.exp}`).join(' · ');});
- note(p,'Las categorías pequeñas se agrupan sin perder observaciones. Las posiciones no se rellenan ni se desplazan. «Reservado» indica supresión por privacidad; no equivale a ausencia de información ni a exclusión por filtros. Los cambios de composición no prueban movilidad individual.');
-}
-function sizes(root){
- const seq=sequence(),p=card(root,'Promedio del tamaño estimado del empleador','Una experiencia seleccionada por graduado en cada posición original. Los tamaños faltantes se excluyen del promedio, conservando el denominador elegible.');
- element('p','warning','Estimación preliminar de referencias de distintos años y alcances. No representa la plantilla histórica observada en el momento de contratación.',p);
- const meanText=r=>r.mean!=null?fmt(r.mean):r.mean_status==='suppressed'?'Reservado por privacidad':n(r.eligible,'grad')===0?'Sin posición seleccionada':n(r.retained,'grad')===0?'Sin observaciones tras filtros':n(r.excluded_low_size,'grad')>0?'Sin tamaño utilizable tras filtros':'Sin información de tamaño';
- const valid=seq.map(r=>r.mean).filter(x=>x!=null),stroke=color('Promedio del tamaño empresarial');
- if(valid.length){
-  const w=760,h=270,left=65,right=25,top=25,bottom=45,max=Math.max(...valid,1)*1.1,x=i=>left+(w-left-right)*i/5,y=v=>h-bottom-(h-top-bottom)*v/max;
-  const svg=TM.svg('svg',{viewBox:`0 0 ${w} ${h}`,class:'line-chart',role:'img','aria-label':'Promedio del tamaño empresarial por posición'},p);
-  [0,.5,1].forEach(fr=>{const yy=y(max*fr);TM.svg('line',{x1:left,x2:w-right,y1:yy,y2:yy,class:'axis'},svg);TM.svg('text',{x:left-8,y:yy+4,'text-anchor':'end'},svg).textContent=fmt(max*fr);});
-  seq.forEach((r,i)=>{TM.svg('text',{x:x(i),y:h-16,'text-anchor':'middle'},svg).textContent='Pos. '+r.position;if(r.mean==null)return;if(i&&seq[i-1].mean!=null)TM.svg('line',{x1:x(i-1),y1:y(seq[i-1].mean),x2:x(i),y2:y(r.mean),stroke,'stroke-width':2},svg);
-   TM.svg('text',{x:x(i),y:y(r.mean)-13,'text-anchor':'middle'},svg).textContent=`${fmt(r.mean)} · n=${fmt(n(r.usable,'grad'))}`;
-   const c=TM.svg('circle',{cx:x(i),cy:y(r.mean),r:5,fill:stroke,tabindex:0,'data-position':r.position,'data-value':r.mean,'data-series':'mean'},svg),tip=`<strong>Posición ${r.position}: ${fmt(r.mean)} empleados</strong><br>Elegibles: ${fmt(n(r.eligible,'grad'))}<br>Retenidos: ${fmt(n(r.retained,'grad'))}<br>Tamaño utilizable: ${fmt(n(r.usable,'grad'))}<br>Cobertura: ${pct(n(r.usable,'grad'),n(r.eligible,'grad'))}`;
-   TM.svg('title',{},c).textContent=`Promedio ${fmt(r.mean)}; elegibles ${fmt(n(r.eligible,'grad'))}; con tamaño ${fmt(n(r.usable,'grad'))}`;
-   c.addEventListener('mousemove',e=>TM.mostrarTip(tip,e));c.addEventListener('mouseleave',TM.ocultarTip);c.addEventListener('focus',()=>{const box=c.getBoundingClientRect();TM.mostrarTip(tip,{clientX:box.x,clientY:box.y});});c.addEventListener('blur',TM.ocultarTip);
-  });
-  note(p,'Promedio del tamaño empresarial. Las interrupciones distinguen valores no disponibles o reservados; consulta el estado de cada posición en la tabla.');
- }else empty(p,seq.some(r=>r.mean_status==='suppressed'));
- table(p,['Posición','Elegibles originales','Retenidos','Excluidos por filtros','Sin información de tamaño','Excluidos por confianza','Con tamaño utilizable','Cobertura / elegibles','Promedio'],seq.map(r=>[String(r.position),fmt(n(r.eligible,'grad')),fmt(n(r.retained,'grad')),fmt(n(r.excluded_by_filters,'grad')),fmt(n(r.missing_size,'grad')),fmt(n(r.excluded_low_size,'grad')),fmt(n(r.usable,'grad')),pct(n(r.usable,'grad'),n(r.eligible,'grad')),meanText(r)]));
- note(p,'Promedios presentados con hasta dos decimales. Cero, ausencia de información, exclusión por filtros y reserva por privacidad son estados distintos.');
-}
-function trajectoryPage(root){
-const v=view(),t=state.tab;
-if(t==='sector'||t==='area')return longitudinal(root,t==='sector'?'sectors':'areas');
-if(t==='size')return sizes(root);
-if(t==='firstlast'){const pair=v.first_last_samples[state.sample];const grid=element('div','rejilla-2',null,root);distributionPanel(grid,'Primera experiencia seleccionada · área',pair.first.areas,pair.first.total);distributionPanel(grid,'Última experiencia seleccionada · área',pair.last.areas,pair.last.total);const grid2=element('div','rejilla-2',null,root);distributionPanel(grid2,'Primera experiencia · sector económico',pair.first.sectors,pair.first.total);distributionPanel(grid2,'Última experiencia · sector económico',pair.last.sectors,pair.last.total);note(root,'Se conserva la primera y última posición originales. Una experiencia excluida no se sustituye por otra. «Última» significa última seleccionada, no empleo actual confirmado.');return;}
-if(t==='duration'){const p=card(root,'Duración documental por experiencia','Intervalo entre inicio mínimo y fin máximo guardados. Las fechas anuales conservan su incertidumbre; «actualidad» termina en la fecha de observación disponible.');bars(p,v.duration,state.unit,n(v.linkedin,'grad'));note(p,'Los intervalos no son años de empleo continuo de una persona; experiencias simultáneas pueden solaparse.');return;}
-if(t==='counts'){const p=card(root,'Número original de experiencias seleccionadas','Graduados únicos por número de posiciones, antes de aplicar filtros de experiencias.');bars(p,v.experience_counts,'grad',n(v.linkedin,'grad'));note(p,'El máximo es seis. La selección combina las cinco primeras experiencias y la última activa, según la regla cerrada. Las celdas pequeñas y sus complementos se reservan.');return;}
-if(t==='coverage'){
- const c=D.coverage[state.co],p=card(root,'Cobertura documental','Cuatro combinaciones de disponibilidad de información. La falta de experiencias seleccionadas no demuestra desempleo.');
- bars(p,c.combinations,'grad',n(c.total,'grad'));note(p,`Denominador institucional compatible: ${fmt(n(c.total,'grad'))} graduados. Una identidad aprobada no implica una experiencia laboral elegible.`);
- const reasons=card(root,'Motivos de ausencia de experiencias seleccionadas en LinkedIn','Motivos documentales de quienes no tienen una experiencia LinkedIn seleccionada; no son estados de empleo.');bars(reasons,c.absence,'grad',n(c.absence_total,'grad'));note(reasons,`Denominador de esta distribución: ${fmt(n(c.absence_total,'grad'))} graduados sin experiencias LinkedIn seleccionadas.`);return;
-}
-if(t==='geo'){mapPanel(root,v.countries,state.unit,n(v.total,'grad'));const p=card(root,'Internacionalización documentada','Ubicación explícita de la experiencia, cuando está disponible; no se infiere del domicilio del empleador.');metrics(p,[['con país conocido',fmt(n(v.international.known))],['observaciones o personas internacionales',fmt(n(v.international.foreign))],['sin país documentado',fmt(n(v.international.unknown))],['internacionales / país conocido',pct(n(v.international.foreign),n(v.international.known))]]);if(state.unit==='grad')note(p,'Una persona puede registrar experiencias en Colombia y en el exterior; el numerador cuenta personas con al menos una experiencia internacional y el denominador personas con país conocido.');const grid=element('div','rejilla-2',null,root);bars(card(grid,'Países','Celdas visibles, con supresión de países poco representados.'),v.countries,state.unit,n(v.total,'grad'));bars(card(grid,'Ciudades','Ubicación guardada de LinkedIn; Comfama no aporta ciudad de trabajo.'),v.cities,state.unit,n(v.total,'grad'));}
-}
-function formationPage(root){
-const f=D.formation[[state.co,state.tab==='continuity'?state.pg:0].join('|')],t=state.tab;
-if(t==='entities'){const p=card(root,'Entidades de prácticas','211 prácticas retenidas en el cierre institucional. Se distinguen eventos de práctica y graduados.');metrics(p,[['prácticas compatibles',fmt(n(f.total,'exp'))],['graduados vinculados a estas prácticas',fmt(n(f.total,'grad'))]]);searchableBars(p,f.entities,'exp',null,'Buscar entidad');note(p,'Una persona puede tener más de una práctica. Las entidades se agrupan por los vínculos ya validados; no se reconstruyen identidades.');return;}
-if(t==='practicegeo'){mapPanel(root,f.countries,'exp',null);const grid=element('div','rejilla-2',null,root);bars(card(grid,'Geografía de prácticas','Conteo de prácticas, con revisión humana de las ubicaciones cerradas.'),f.geography,'exp');bars(card(grid,'Países de práctica','Las ubicaciones originales se conservan en el archivo privado.'),f.countries,'exp');bars(card(root,'Ciudades de práctica','Solo se publican localidades con soporte suficiente.'),f.cities,'exp');return;}
-if(t==='continuity'){const p=card(root,'Continuidad entre práctica y empleo documentado','Cruces humanos ya aceptados. La exclusión de posgrados afecta registros laborales, nunca a graduados completos.');table(p,['Entidad','Graduados con práctica vinculada','Observados en práctica y Final','Graduados con continuidad','Registros laborales vinculados','Continuidad / prácticas vinculadas','Continuidad / observados en ambas'],f.continuity.map(r=>[label(r.scope),fmt(n(r.practice_graduates,'grad')),fmt(n(r.jointly_observed,'grad')),fmt(n(r.graduates,'grad')),fmt(n(r.matches,'exp')),pct(n(r.graduates,'grad'),n(r.practice_graduates,'grad')),pct(n(r.graduates,'grad'),n(r.jointly_observed,'grad'))]));note(p,'Los resultados publicables se muestran exactamente. Las combinaciones que podrían aislar a una persona se reservan. La continuidad documental no prueba retención causal ni una oferta de empleo.');return;}
-if(t==='m0'){const p=card(root,'Momento Cero','Última respuesta vinculada por graduado. El momento de la respuesta puede preceder al grado.');metrics(p,[['respondientes compatibles',fmt(n(f.m0.respondents,'grad'))]]);const grid=element('div','rejilla-2',null,root);[['paid','Trabajo remunerado declarado'],['offer','Oferta en entidad de práctica'],['accepted','Aceptación de la oferta'],['working','Trabajo en entidad de práctica']].forEach(([key,title])=>{const c=card(grid,title,'Graduados únicos; se conserva la estructura de saltos del formulario.');bars(c,f.m0[key],'grad',n(f.m0.respondents,'grad'));const valid=f.m0[key].filter(i=>['Yes','No'].includes(i.label)&&i.value),yes=valid.find(i=>i.label==='Yes')?.value.grad,den=valid.length===2?valid.reduce((s,i)=>s+i.value.grad,0):null;note(c,`Sí / respuestas válidas Sí-No: ${pct(yes,den)}. Denominador válido visible: ${fmt(den)}. Si alguna celda Sí-No está reservada, no se calcula la tasa.`);});note(root,'La comparabilidad del ítem de oferta no está establecida para 2017–2019: se conserva como sin respuesta comparable. No aplica y faltantes no se convierten en No. No se interpreta Momento Cero como un estado laboral posterior uniforme.');return;}
-if(t==='sensitivity'){const all=view({pg:0}),filtered=view({pg:1}),a=state.fixed?all.fixed_overview:all,b=state.fixed?filtered.fixed_overview:filtered,grid=element('div','rejilla-2',null,root);distributionPanel(grid,'Incluyendo experiencias marcadas de posgrado',a[state.dimension],a.total);distributionPanel(grid,'Excluyendo experiencias marcadas de posgrado',b[state.dimension],b.total);note(root,'19 marcas en Final, aplicadas a experiencias específicas. Se conserva el resto de la trayectoria de cada graduado. Las combinaciones que podrían aislar a una persona se reservan.');}
-}
-function render(){controls();const root=$('content');root.replaceChildren();root.role='tabpanel';root.setAttribute('aria-labelledby','tab-'+state.tab);element('p','warning','Conteos exactos. Los casos pequeños se conservan agrupados; «Reservado» señala una restricción por privacidad.',root);if(page==='sectores')sectorPage(root);else if(page==='trayectorias')trajectoryPage(root);else formationPage(root);}
-TM.redibujar=render;render();
-})();
+  function button(parent,text,action,className='chip'){
+    const b=el('button',text,parent,className);b.type='button';b.addEventListener('click',action);return b;
+  }
+  function card(parent,title,description){
+    const box=el('section',null,parent,'tarjeta-g');el('h2',title,box);if(description)el('p',description,box,'sub');return box;
+  }
+  function dataTable(parent,heads,records){
+    const wrap=el('div',null,parent,'table-wrap'), table=el('table',null,wrap);
+    const header=el('tr',null,el('thead',null,table));heads.forEach(h=>el('th',h,header));
+    const body=el('tbody',null,table);
+    for(const cells of records){const tr=el('tr',null,body);for(const cell of cells){const td=el('td',null,tr);if(cell instanceof Node)td.append(cell);else td.textContent=cell??'—';}}
+    return body;
+  }
+  function choice(parent,label,options,initial,onChange){
+    const wrapper=el('label',label+' ',parent,'check');const select=el('select',null,wrapper);select.setAttribute('aria-label',label);
+    for(const [value,text] of options){const option=el('option',text,select);option.value=value;}
+    select.value=initial;select.addEventListener('change',()=>onChange(select.value));return select;
+  }
+  function attachExports(){
+    for(const svg of content.querySelectorAll('svg')){
+      const box=svg.closest('.tarjeta-g');if(!box||box.querySelector(':scope > .chart-exports'))continue;
+      const actions=el('div',null,box,'actions chart-exports');
+      for(const format of ['SVG','PNG'])button(actions,`Exportar ${format}`,()=>exportChart(svg,box,format));
+    }
+    for(const list of content.querySelectorAll('.ranking-list')){
+      const box=list.closest('.tarjeta-g');
+      if(!box||box.querySelector(':scope > .chart-exports')||!list.querySelector('.fila-barra'))continue;
+      const actions=el('div',null,box,'actions chart-exports');
+      for(const format of ['SVG','PNG'])button(actions,'Exportar '+format,async()=>{
+        const rows=[...list.querySelectorAll('.fila-barra')];
+        const svg=TM.svg('svg',{viewBox:`0 0 1000 ${rows.length*28+10}`,style:'position:absolute;left:-20000px;width:1000px'},box);
+        rows.forEach((row,i)=>{
+          const y=i*28+18,bar=row.querySelector('.relleno'),name=row.querySelector('.nom').textContent;
+          TM.svg('text',{x:5,y,fill:'var(--texto)','font-size':13},svg).textContent=name.length>78?name.slice(0,75)+'…':name;
+          TM.svg('rect',{x:560,y:y-12,width:330*parseFloat(bar.style.width)/100,height:14,fill:color(row.dataset.category)},svg);
+          TM.svg('text',{x:902,y,fill:'var(--texto)','font-size':13},svg).textContent=row.querySelector('.num').textContent.trim().replace(/\s+/g,' ');
+        });
+        try{await exportChart(svg,box,format);}finally{svg.remove();}
+      });
+    }
+  }
+  async function exportChart(svg,box,format){
+    const clone=svg.cloneNode(true),view=svg.viewBox.baseVal,w=view.width||svg.width.baseVal.value||800,h=view.height||svg.height.baseVal.value||500;
+    clone.removeAttribute('style');
+    const heading=box.querySelector('h2').textContent+(box.dataset.cohort?' · '+box.dataset.cohort:''),legend=[...box.querySelectorAll(':scope > .leyenda li, :scope > .stack-legend .chip, :scope > .tarjeta-g .fila-barra')].map(n=>{
+      const key=n.dataset.category||n.querySelector('[data-category]')?.dataset.category||n.textContent.split(':')[0].replace('Posición ','');
+      const marker=n.querySelector('.punto,.relleno');
+      return {label:n.classList.contains('fila-barra')?[...n.children].filter(c=>!c.classList.contains('pista')).map(c=>c.textContent).join(' · ').replace(/\s+/g,' ').trim():n.textContent.replace(/\s+/g,' ').trim(),color:colors[key]?color(key):marker?getComputedStyle(marker).backgroundColor:getComputedStyle(n.querySelector('button')||n).borderTopColor};
+    });
+    const exportW=Math.max(w,1000),plotW=w<700?640:w,plotH=h*plotW/w,exportH=plotH+130+legend.length*25;
+    const expanded=document.createElementNS('http://www.w3.org/2000/svg','svg');expanded.setAttribute('xmlns','http://www.w3.org/2000/svg');expanded.setAttribute('viewBox',`0 0 ${exportW} ${exportH}`);expanded.setAttribute('width',exportW);expanded.setAttribute('height',exportH);
+    const bg=TM.svg('rect',{width:'100%',height:'100%',fill:getComputedStyle(box).backgroundColor},expanded);
+    clone.setAttribute('x',(exportW-plotW)/2);clone.setAttribute('y','90');clone.setAttribute('width',plotW);clone.setAttribute('height',plotH);
+    const originals=[svg,...svg.querySelectorAll('*')],copies=[clone,...clone.querySelectorAll('*')];
+    copies.forEach((node,i)=>{const style=getComputedStyle(originals[i]);for(const p of ['fill','stroke','stroke-width','paint-order','font-family','font-size','font-weight']){const val=style.getPropertyValue(p);node.style.setProperty(p,val);if(p==='fill'||p==='stroke')node.setAttribute(p,val);}node.removeAttribute('data-uids');node.removeAttribute('tabindex');});
+    expanded.append(clone);const textColor=getComputedStyle(box).color;
+    TM.svg('text',{x:12,y:25,fill:textColor,'font-size':18,'font-family':'Arial'},expanded).textContent=heading;
+    TM.svg('text',{x:12,y:49,fill:textColor,'font-size':13,'font-family':'Arial'},expanded).textContent=`Cohorte ${box.dataset.cohort||state.co} · ${state.geography} · muestra ${state.sample==='all'?'todos los graduados':state.sample==='fixed'?'cinco o seis experiencias':'dos o más experiencias'} · ${state.unit==='exp'?'observaciones':'graduados únicos'}${svg.dataset.denominator?' · n='+svg.dataset.denominator:''}`;
+    TM.svg('text',{x:12,y:70,fill:textColor,'font-size':12,'font-family':'Arial'},expanded).textContent=`Comfama ${state.com?'sí':'no'} · excluir posgrado ${state.pg?'sí':'no'} · excluir Otros ${state.other?'sí':'no'} · mostrar indeterminados ${state.nd?'sí':'no'}`;
+    legend.forEach((item,i)=>{TM.svg('rect',{x:12,y:plotH+102+i*25,width:14,height:14,fill:item.color},expanded);TM.svg('text',{x:36,y:plotH+115+i*25,fill:textColor,'font-size':16,'font-family':'Arial'},expanded).textContent=item.label;});
+    const source=new XMLSerializer().serializeToString(expanded),url='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(source);
+    const a=document.createElement('a');a.download=heading.replace(/[^\p{L}\p{N}]+/gu,'_')+'.'+format.toLowerCase();
+    if(format==='SVG')a.href=url;
+    else{const image=new Image();image.src=url;await image.decode();const canvas=document.createElement('canvas');const scale=Math.min(4,16000/exportH,16000/exportW);canvas.width=exportW*scale;canvas.height=exportH*scale;const ctx=canvas.getContext('2d');ctx.scale(scale,scale);ctx.drawImage(image,0,0);a.href=canvas.toDataURL('image/png');}
+    a.click();
+  }
+  function controls(){
+    const primary=$('controls'), switches=$('switches'),tabs=$('tabs');[primary,switches,tabs].forEach(n=>n.replaceChildren());
+    const flags=page==='trayectorias'&&state.tab==='area'?['pg','other','nd','sample','geography']:{economic:['com','pg','other','nd','sample','unit'],area:['com','pg','other','nd','sample','unit'],titles:['pg','other','nd','sample','unit'],sector:['pg','other','nd','sample','geography'],comparison:['com','pg','other','nd','sample','geography'],size:['pg','other','sample','geography'],firstlast:['pg','other','nd','sample','unit'],duration:['pg','other','sample','geography'],geo:['com','pg','other','nd','unit'],entities:['unit'],practicegeo:['unit'],continuity:['pg'],sensitivity:['com','other','nd','sample','unit','dimension']}[state.tab]||[];
+    const bind=key=>newValue=>{state[key]=newValue;render();};
+    choice(primary,'Cohorte',['Todas','2017–2019','2020–2021','2022–2023','2024–2025','2026 provisional'].map(s=>[s,s]),state.co,bind('co'));
+    if(flags.includes('geography'))choice(primary,'Geografía',['Todas','Colombia','Internacional'].map(s=>[s,s]),state.geography,bind('geography'));
+    if(flags.includes('unit'))choice(primary,'Unidad',[['exp',page==='formacion'&&state.tab!=='sensitivity'?'Registros de práctica':'Observaciones'],['grad','Graduados únicos']],state.unit,bind('unit'));
+    if(flags.includes('sample')){
+      const options=[['all','Todos los graduados'],['fixed','Cinco o seis experiencias']];
+      if(state.tab==='firstlast')options.splice(1,0,['two','Dos o más experiencias']);
+      choice(primary,'Muestra',options,state.sample,bind('sample'));
+    }
+    if(flags.includes('dimension'))choice(primary,'Distribución',[['economic_sector_consolidated','Sector del empleador'],['professional_area','Campo funcional']],state.dimension,bind('dimension'));
+    for(const [key,label] of Object.entries({com:'Incluir información de Comfama',pg:'Excluir experiencias marcadas de posgrado',other:'Excluir campo funcional Otros',nd:'Mostrar indeterminados',low:'Excluir tamaños de baja confianza'})){
+      if(!flags.includes(key))continue;
+      const wrapper=el('label',null,switches,'check'),input=el('input',null,wrapper);input.type='checkbox';input.checked=state[key];input.id='filter-'+key;
+      input.addEventListener('change',()=>bind(key)(input.checked));el('span',label,wrapper);
+    }
+    for(const [id,title] of config[page]){
+      const tab=button(tabs,title,()=>{state.tab=id;state.sample='all';state.unit='exp';state.pg=state.other=state.low=state.com=false;state.nd=true;state.geography='Todas';render();},`tab${state.tab===id?' activo':''}`);
+      tab.id='tab-'+id;tab.role='tab';tab.setAttribute('aria-selected',String(state.tab===id));tab.setAttribute('aria-controls','content');
+    }
+  }
+  function publicSalary(){
+      const box=card(content,'Categorías salariales de Comfama','Distribución institucional existente. 85 personas por extremo. Intervalos en salarios mínimos mensuales.');
+      for(const period of ['Primer mes','Último mes']){
+        const panel=card(box,period),svg=TM.svg('svg',{viewBox:'0 0 700 180'},panel);
+        for(const [i,r] of data.salary.entries()){
+          const bar=TM.svg('rect',{x:210,y:i*50+15,width:450*r[period+' %'],height:24,fill:color(String(i+1))},svg);
+          TM.svg('text',{x:5,y:i*50+32,fill:'var(--texto)'},svg).textContent=r['Intervalo SMMLV'];
+          TM.svg('text',{x:215+450*r[period+' %'],y:i*50+32,fill:'var(--texto)'},svg).textContent=r[period+' n']+' · '+pct(r[period+' n'],85);
+        }
+      }
+      dataTable(box,['Categoría','Intervalo','Primer mes','Último mes'],data.salary.map(r=>[r['Categoría'],r['Intervalo SMMLV'],r['Primer mes n'],r['Último mes n']]));
+      return;
+    }
+  // Public rendering consumes released cells only. No individual records are loaded.
+  const count=(cell,unit=state.unit)=>cell?.[unit]??null;
+  const amount=n=>n===null?'Reservado':fmt(n);
+  function view(co=state.co,pg=state.pg){
+    return data.views[[co==='Todas'?'todas':co,+state.com,+pg,+state.other,+state.nd].join('|')];
+  }
+  function overview(v){return state.sample==='fixed'?v.fixed_overview:v;}
+  function aggregateRanking(parent,title,items,unit=state.unit,total=null,searchable=false){
+    const panel=card(parent,title);
+    const list=el('div',null,panel,searchable?'lista-scroll ranking-list':'ranking-list');
+    let input,order;
+    function paint(){
+      list.replaceChildren();
+      const rows=TM.ordenar(items.filter(i=>i.value?.[unit]>0&&clean(display(i.label)).includes(clean(input?.value))),order?.value||'desc',i=>i.value[unit],i=>display(i.label));
+      if(!rows.length)el('p',items.some(i=>!i.value)?'Información reservada':'Sin observaciones',list,'nota');
+      TM.barras(list,rows.map(i=>({nombre:display(i.label),valor:i.value[unit],color:color(i.label),tip:TM.esc(display(i.label))+': '+fmt(i.value[unit])})));
+      [...list.children].filter(n=>n.matches('.fila-barra')).forEach((row,i)=>{
+        row.dataset.category=rows[i].label;
+        if(total!=null)row.querySelector('.num').textContent+=' · '+pct(rows[i].value[unit],total);
+      });
+    }
+    if(searchable){
+      const actions=el('div',null,panel,'actions');panel.insertBefore(actions,list);
+      input=el('input',null,actions);input.type='search';input.placeholder='Buscar…';input.setAttribute('aria-label','Buscar en '+title);
+      order=choice(actions,'Orden',[['desc','Mayor a menor'],['asc','Menor a mayor'],['alfa','Alfabético']],'desc',paint);
+      input.addEventListener('input',paint);
+    }
+    paint();return panel;
+  }
+  function aggregatePie(panel,title,items,total,hole=0){
+    const visible=items.filter(i=>i.value?.exp>0),slices=visible.map(i=>({id:i.label,valor:i.value.exp,etiqueta:display(i.label),color:color(i.label)}));
+    const sum=slices.reduce((n,i)=>n+i.valor,0);
+    if(total!=null&&total>sum)slices.push({id:'Reservado',valor:total-sum,etiqueta:'Reservado',color:'#657081'});
+    if(!slices.length){el('p',total===0?'Sin observaciones':'Información reservada',panel,'nota');return;}
+    const plot=el('div',null,panel,'donut-caja');
+    TM.donut(plot,slices,{tam:285,interior:hole||.000001,centro:hole?[amount(total),'observaciones']:undefined,aria:title});
+    const legend=el('ul',null,panel,'leyenda compact-legend');
+    for(const s of slices){
+      const key=el('span',s.etiqueta+': '+fmt(s.valor)+' · '+pct(s.valor,total??sum),el('li',null,legend),'chip');
+      key.style.borderColor=s.color;key.dataset.category=s.id;
+    }
+  }
+  function distributionPublic(parent,title,items,total,unit=state.unit){
+    if(unit==='grad')return aggregateRanking(parent,title,items,unit,count(total,unit));
+    const panel=card(parent,title);
+    el('p','Total de observaciones: '+amount(count(total,'exp')),panel,'nota');
+    aggregatePie(panel,title,items,count(total,'exp'),.58);
+    return panel;
+  }
+  const geoKey=()=>Number(state.sample==='fixed')+'|'+state.geography;
+  function publicEvolution(dimension){
+    const field=dimension==='professional_area'?'areas':'sectors';
+    const heading=dimension==='professional_area'?'Campos funcionales':'Sectores del empleador';
+    const section=card(content,heading,'Ámbito: '+state.geography+'. Los filtros conservan las seis posiciones originales.');
+    const legend=el('div',null,section,'stack-legend');
+    const categories=dimension==='professional_area'?data.professional_categories:data.views['todas|0|0|0|1'].economic_sector.map(i=>i.label);
+    for(const category of categories)el('span',display(category),legend,'chip').style.borderColor=color(category);
+    const grid=el('div',null,section,'position-pies');
+    for(const row of view().geographic_sequences[geoKey()]){
+      const panel=card(grid,'Posición '+row.position,'Experiencias retenidas: '+amount(count(row.retained,'exp')));
+      aggregatePie(panel,'Posición '+row.position,row[field],state.nd||dimension==='professional_area'?count(row.retained,'exp'):null);
+    }
+    const columns=[state.co,...(state.co==='Todas'?data.cohorts.slice(1):[])].map(co=>view(co).geographic_comparison[geoKey()][dimension]);
+    const names=['Total',...(state.co==='Todas'?data.cohorts.slice(1):[])];
+    for(const [unit,title] of [['exp','Composición porcentual de experiencias'],['grad','Proporción de graduados únicos observados']]){
+      const panel=card(content,title);
+      const heads=['Categoría',...columns.map((c,i)=>names[i]+' · '+amount(count(c.total,unit))+(unit==='exp'?' experiencias':' graduados'))];
+      const groups=[...new Set(columns.flatMap(c=>c.items.map(i=>i.label)))];
+      dataTable(panel,heads,groups.map(group=>[display(group),...columns.map(c=>{
+        const cell=count(c.items.find(i=>i.label===group)?.value,unit);
+        return cell===null?'—':pct(cell,count(c.total,unit));
+      })]));
+    }
+  }
+  function publicMeans(field){
+    const isSize=field==='size_estimate';
+    const title=isSize?'Tamaño promedio del empleador por posición y cohorte':'Duración promedio documental por posición y cohorte';
+    const panel=card(content,title,isSize?'Número de empleados. Promedio con tamaño disponible después de filtros.':'Meses del intervalo documental hasta el último fin observado.');
+    const cohorts=state.co==='Todas'?data.cohorts.slice(1):[state.co];
+    const entries=cohorts.flatMap(co=>view(co).geographic_sequences[geoKey()].map(row=>({co,pos:row.position,...row[field]})));
+    const h=cohorts.length*154+85;
+    const svg=TM.svg('svg',{viewBox:`0 0 1150 ${h}`,class:'grouped-mean',role:'img','aria-label':title},panel);
+    const max=Math.max(1,...entries.map(r=>r.mean||0))*1.2;
+    for(let i=0;i<=5;i++){
+      const x=175+i*155;TM.svg('line',{x1:x,x2:x,y1:35,y2:h-40,stroke:'var(--borde)'},svg);
+      TM.svg('text',{x,y:h-15,'text-anchor':'middle',fill:'var(--tenue)'},svg).textContent=fmt(max*i/5);
+    }
+    for(const [i,r] of entries.entries()){
+      const y=42+Math.floor(i/6)*154+(i%6)*21;
+      if(r.pos===1)TM.svg('text',{x:160,y:y+58,'text-anchor':'end',fill:'var(--texto)'},svg).textContent=r.co;
+      const width=r.mean==null?0:Math.max(1,775*r.mean/max);
+      TM.svg('rect',{x:175,y,width,height:16,fill:color(String(r.pos))},svg);
+      TM.svg('text',{x:183+width,y:y+13,fill:'var(--texto)'},svg).textContent=r.mean==null?'—':fmt(r.mean)+' · n='+amount(count(r.usable,'exp'));
+    }
+    const legend=el('div',null,panel,'stack-legend');
+    for(let pos=1;pos<=6;pos++)el('span','Posición '+pos,legend,'chip').style.borderColor=color(String(pos));
+    dataTable(panel,['Cohorte','Posición','Observaciones con dato','Promedio'],entries.map(r=>[r.co,r.pos,amount(count(r.usable,'exp')),r.mean==null?'—':fmt(r.mean)]));
+  }
+  function publicGeo(v){
+    const panel=card(content,'Mapa mundial'),selected=el('p',null,panel,'nota');
+    TM.worldMap(panel,v.countries,state.unit,item=>{selected.textContent=display(item.label)+': '+amount(count(item.value));});
+    const grid=el('div',null,content,'rejilla-2');
+    aggregateRanking(grid,'Países',v.countries,state.unit,count(v.total),true);
+    aggregateRanking(grid,'Ciudades',v.cities,state.unit,count(v.total),true);
+  }
+  function publicGraduates(){
+    for(const [field,title] of [['graduation_semester','Graduados por semestre y sexo'],['cohort','Graduados por cohorte y sexo']]){
+      const panel=card(content,title);
+      const scopes=Object.entries(data.demographics[field]).filter(([period])=>state.co==='Todas'||(field==='cohort'?period===state.co:period.slice(0,4)>=state.co.slice(0,4)&&period.slice(0,4)<=(state.co.split('–')[1]||state.co.slice(0,4))));
+      const width=Math.max(800,scopes.length*65+70);
+      const svg=TM.svg('svg',{viewBox:`0 0 ${width} 410`,class:'graduate-columns',role:'img','aria-label':title},panel);
+      const maximum=Math.max(1,...scopes.map(([,items])=>items.reduce((n,i)=>n+(i.value?.grad||0),0)));
+      for(const [index,[scope,items]] of scopes.entries()){
+        let bottom=320;const step=(width-70)/Math.max(1,scopes.length),x=35+index*step;
+        for(const item of items){
+          if(!item.value?.grad)continue;
+          const h=item.value.grad/maximum*260;bottom-=h;
+          TM.svg('rect',{x,y:bottom,width:step*.62,height:h,fill:color(item.label)},svg);
+          TM.svg('text',{x:x+step*.31,y:bottom+h/2+4,fill:'#fff','text-anchor':'middle',class:'pie-value'},svg).textContent=item.value.grad;
+        }
+        TM.svg('text',{x,y:350,transform:`rotate(30 ${x} 350)`,fill:'var(--texto)'},svg).textContent=scope;
+      }
+      const legend=el('div',null,panel,'stack-legend');
+      for(const label of ['Hombres','Mujeres','Otros grupos agrupados'])el('span',label,legend,'chip').style.borderColor=color(label);
+    }
+  }
+  function render(){
+    controls();content.replaceChildren();
+    const v=view(),t=state.tab,f=data.formation[(state.co==='Todas'?'todas':state.co)+'|'+Number(t==='continuity'&&state.pg)];
+    $('summary').textContent='Consulta pública de agregados · las celdas de baja frecuencia se agrupan o se reservan.';
+    $('compatibility').textContent=state.unit==='grad'?'Una persona puede aparecer en más de una categoría.':'';
+    if(page==='sectores'){
+      const base=overview(v);
+      if(t==='titles'){
+        const grid=el('div',null,content,'functional-grid');
+        for(const a of base.functional_roles){
+          if(state.other&&a.area==='Otros')continue;
+          const panel=card(grid,a.area,amount(count(a.total,'exp'))+' cargos observados · '+amount(count(a.total,'grad'))+' graduados distintos');
+          if(state.unit==='exp')aggregatePie(panel,a.area,a.groups,count(a.total,'exp'));
+          aggregateRanking(panel,'Ranking de grupos funcionales',a.groups,state.unit,count(a.total));
+        }
+      }else{
+        const grid=el('div',null,content,'rejilla-2');
+        distributionPublic(grid,t==='area'?'Campo funcional':'Sector del empleador',base[t==='area'?'professional_area':'economic_sector'],base.total);
+        aggregateRanking(grid,'Empleadores',base.employers,state.unit,count(base.total),true);
+      }
+    }else if(page==='trayectorias'){
+      if(t==='area'||t==='sector')publicEvolution(t==='area'?'professional_area':'economic_sector');
+      if(t==='duration'||t==='size')publicMeans(t==='duration'?'duration_months':'size_estimate');
+      if(t==='firstlast'){
+        el('p','Este análisis considera únicamente graduados con dos o más experiencias comparables después de aplicar los filtros.',content,'nota');
+        const grid=el('div',null,content,'rejilla-2'),pair=v.first_last_samples.all;
+        for(const [dim,label] of [['areas','campo funcional'],['sectors','Sector del empleador']]){
+          distributionPublic(grid,'Primera experiencia · '+label,pair.first[dim],pair.first.total);
+          distributionPublic(grid,'Última experiencia · '+label,pair.last[dim],pair.last.total);
+        }
+      }
+      if(t==='geo')publicGeo(v);
+      if(t==='coverage'){
+        const c=data.coverage[state.co==='Todas'?'todas':state.co];
+        aggregateRanking(content,'Cobertura documental',c.combinations,'grad',count(c.total,'grad'));
+        aggregateRanking(content,'Motivos de ausencia de experiencias seleccionadas en LinkedIn',c.absence,'grad',count(c.absence_total,'grad'));
+      }
+    }else{
+      if(t==='graduates')publicGraduates();
+      if(t==='entities'){
+        card(content,'Prácticas registradas',amount(count(f.total,'exp'))+' registros · '+amount(count(f.total,'grad'))+' graduados vinculados');
+        aggregateRanking(content,'Entidades de prácticas',f.entities,state.unit,count(f.total),true);
+      }
+      if(t==='practicegeo'){
+        const panel=card(content,'Prácticas nacionales e internacionales');
+        aggregatePie(panel,'Ámbito de prácticas',f.geography,count(f.total,'exp'));publicGeo(f);
+      }
+      if(t==='continuity'){
+        const panel=card(content,'Continuidad entre práctica y empleo documentado');
+        dataTable(panel,['Entidad','Graduados vinculados','Práctica y Final','Graduados con continuidad','Registros laborales','Continuidad / vinculados','Continuidad / práctica y Final'],f.continuity.map(r=>[
+          ({'All entities':'Total','Other entities':'Otras entidades'})[r.scope]||r.scope,
+          amount(count(r.practice_graduates,'grad')),amount(count(r.jointly_observed,'grad')),amount(count(r.graduates,'grad')),amount(count(r.matches,'exp')),
+          pct(count(r.graduates,'grad'),count(r.practice_graduates,'grad')),pct(count(r.graduates,'grad'),count(r.jointly_observed,'grad'))
+        ]));
+      }
+      if(t==='m0'){
+        card(content,'Momento Cero',amount(count(f.m0.respondents,'grad'))+' respondientes');
+        const grid=el('div',null,content,'rejilla-2');
+        for(const [key,title] of [['paid','Trabajo remunerado declarado'],['offer','Oferta en entidad de práctica'],['accepted','Aceptación de la oferta'],['working','Trabajo en entidad de práctica']]){
+          const panel=aggregateRanking(grid,title,f.m0[key],'grad',count(f.m0.respondents,'grad'));
+          const yes=count(f.m0[key].find(i=>i.label==='Yes')?.value,'grad'),no=count(f.m0[key].find(i=>i.label==='No')?.value,'grad');
+          el('p','Sí / respuestas válidas: '+(yes===null||no===null?'—':pct(yes,yes+no)),panel,'nota');
+        }
+      }
+      if(t==='sensitivity'){
+        const dimension=state.dimension==='professional_area'?'professional_area':'economic_sector';
+        const grid=el('div',null,content,'rejilla-2');
+        for(const [pg,title] of [[false,'Incluyendo experiencias marcadas de posgrado'],[true,'Excluyendo experiencias marcadas de posgrado']]){
+          const rows=overview(view(state.co,pg));distributionPublic(grid,title,rows[dimension],rows.total);
+        }
+      }
+      if(t==='salary')publicSalary();
+    }
+    attachExports();
+  }
+
+  TM.redibujar=render;render();
+})().catch(error=>{console.error(error);document.querySelector('#content').textContent='No se pudieron cargar los agregados.';});
