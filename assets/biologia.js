@@ -36,6 +36,7 @@
   const pct=(a,b)=>b?TM.pct(a,b):'—';
   const display=x=>labels[x]??x;
   const clean=x=>String(x??'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();
+  const descending=(items,frequency,label)=>TM.ordenar(items,'desc',frequency,label);
   const $=id=>document.getElementById(id);
   function el(tag,text,parent,className=''){
     return TM.el(tag,{className,textContent:text??''},parent);
@@ -177,11 +178,12 @@
     if(total!=null&&total>sum)slices.push({id:'Reservado',valor:total-sum,etiqueta:'Reservado',color:'#657081'});
     if(!slices.length){el('p',total===0?'Sin observaciones':'Información reservada',panel,'nota');return;}
     const plot=el('div',null,panel,'donut-caja');
-    TM.donut(plot,slices,{tam:285,interior:hole||.000001,centro:hole?[amount(total),'observaciones']:undefined,aria:title});
+    const ordered=descending(slices,s=>s.valor,s=>s.etiqueta);
+    TM.donut(plot,ordered,{tam:285,interior:hole||.000001,centro:hole?[amount(total),'observaciones']:undefined,aria:title});
     const legend=el('ul',null,panel,'leyenda compact-legend');
-    for(const s of slices){
+    for(const s of ordered){
       const key=el('span',s.etiqueta+': '+fmt(s.valor)+' · '+pct(s.valor,total??sum),el('li',null,legend),'chip');
-      key.style.borderColor=s.color;key.dataset.category=s.id;
+      key.style.borderColor=s.color;key.dataset.category=s.id;key.dataset.count=s.valor;
     }
   }
   function distributionPublic(parent,title,items,total,unit=state.unit){
@@ -197,8 +199,8 @@
     const heading=dimension==='professional_area'?'Campos funcionales':'Sectores del empleador';
     const section=card(content,heading,'Ámbito: '+state.geography+'. Los filtros conservan las seis posiciones originales.');
     const legend=el('div',null,section,'stack-legend');
-    const categories=dimension==='professional_area'?data.professional_categories:data.views['todas|0|0|0|1'].economic_sector.map(i=>i.label);
-    for(const category of categories)el('span',display(category),legend,'chip').style.borderColor=color(category);
+    const categories=view().geographic_comparison[geoKey()][dimension].items.filter(i=>i.value?.exp>0);
+    for(const item of descending(categories,i=>i.value.exp,i=>display(i.label)))el('span',display(item.label),legend,'chip').style.borderColor=color(item.label);
     const grid=el('div',null,section,'position-pies');
     for(const row of view().geographic_sequences[geoKey()]){
       const panel=card(grid,'Posición '+row.position,'Experiencias retenidas: '+amount(count(row.retained,'exp')));
@@ -210,7 +212,8 @@
       const panel=card(content,title);
       const heads=['Categoría',...columns.map((c,i)=>names[i]+' · '+amount(count(c.total,unit))+(unit==='exp'?' experiencias':' graduados'))];
       const groups=[...new Set(columns.flatMap(c=>c.items.map(i=>i.label)))];
-      dataTable(panel,heads,groups.map(group=>[display(group),...columns.map(c=>{
+      const ordered=descending(groups,group=>count(columns[0].items.find(i=>i.label===group)?.value,unit)??-1,display);
+      dataTable(panel,heads,ordered.map(group=>[display(group),...columns.map(c=>{
         const cell=count(c.items.find(i=>i.label===group)?.value,unit);
         return cell===null?'—':pct(cell,count(c.total,unit));
       })]));
@@ -254,9 +257,11 @@
       const width=Math.max(800,scopes.length*65+70);
       const svg=TM.svg('svg',{viewBox:`0 0 ${width} 410`,class:'graduate-columns',role:'img','aria-label':title},panel);
       const maximum=Math.max(1,...scopes.map(([,items])=>items.reduce((n,i)=>n+(i.value?.grad||0),0)));
+      const sexTotals=new Map();
+      for(const [,items] of scopes)for(const item of items)sexTotals.set(item.label,(sexTotals.get(item.label)||0)+(item.value?.grad||0));
       for(const [index,[scope,items]] of scopes.entries()){
         let bottom=320;const step=(width-70)/Math.max(1,scopes.length),x=35+index*step;
-        for(const item of items){
+        for(const item of descending(items,i=>sexTotals.get(i.label),i=>display(i.label))){
           if(!item.value?.grad)continue;
           const h=item.value.grad/maximum*260;bottom-=h;
           TM.svg('rect',{x,y:bottom,width:step*.62,height:h,fill:color(item.label)},svg);
@@ -265,7 +270,9 @@
         TM.svg('text',{x,y:350,transform:`rotate(30 ${x} 350)`,fill:'var(--texto)'},svg).textContent=scope;
       }
       const legend=el('div',null,panel,'stack-legend');
-      for(const label of ['Hombres','Mujeres','Otros grupos agrupados'])el('span',label,legend,'chip').style.borderColor=color(label);
+      for(const label of descending([...sexTotals.keys()],label=>sexTotals.get(label),display)){
+        el('span',display(label),legend,'chip').style.borderColor=color(label);
+      }
     }
   }
   function render(){
@@ -281,7 +288,7 @@
           if(state.other&&a.area==='Otros')continue;
           const panel=card(grid,a.area,amount(count(a.total,'exp'))+' cargos observados · '+amount(count(a.total,'grad'))+' graduados distintos');
           if(state.unit==='exp')aggregatePie(panel,a.area,a.groups,count(a.total,'exp'));
-          aggregateRanking(panel,'Ranking de grupos funcionales',a.groups,state.unit,count(a.total));
+          else aggregateRanking(panel,'Grupos funcionales',a.groups,state.unit,count(a.total));
         }
       }else{
         const grid=el('div',null,content,'rejilla-2');
@@ -292,8 +299,8 @@
       if(t==='area'||t==='sector')publicEvolution(t==='area'?'professional_area':'economic_sector');
       if(t==='duration'||t==='size')publicMeans(t==='duration'?'duration_months':'size_estimate');
       if(t==='firstlast'){
-        el('p','Este análisis considera únicamente graduados con dos o más experiencias comparables después de aplicar los filtros.',content,'nota');
-        const grid=el('div',null,content,'rejilla-2'),pair=v.first_last_samples.all;
+        el('p','Este análisis considera únicamente graduados con al menos dos experiencias elegibles después de aplicar los filtros.',content,'nota');
+        const grid=el('div',null,content,'rejilla-2'),pair=v.first_last_samples[state.sample];
         for(const [dim,label] of [['areas','campo funcional'],['sectors','Sector del empleador']]){
           distributionPublic(grid,'Primera experiencia · '+label,pair.first[dim],pair.first.total);
           distributionPublic(grid,'Última experiencia · '+label,pair.last[dim],pair.last.total);
